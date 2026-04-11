@@ -1954,3 +1954,5 @@ function ProfileTab({ role }) {
     </div>
   );
 }
+
+export default App;

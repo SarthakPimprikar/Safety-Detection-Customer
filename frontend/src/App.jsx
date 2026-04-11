@@ -17,7 +17,20 @@ import { io } from 'socket.io-client';
 const urlParams = new URLSearchParams(window.location.search);
 const BASE_URL = urlParams.get('backend') || "http://localhost:5000";
 const MOCK_API = `${BASE_URL}/api`;
-const socket = io(BASE_URL);
+
+// Custom fetch that bypasses ngrok's browser warning
+const apiFetch = (url, options = {}) => {
+  const headers = {
+    ...(options.headers || {}),
+    'ngrok-skip-browser-warning': 'true',
+  };
+  return fetch(url, { ...options, headers });
+};
+
+const socket = io(BASE_URL, {
+  extraHeaders: { 'ngrok-skip-browser-warning': 'true' },
+  transports: ['websocket', 'polling'],
+});
 
 function App() {
   const [userRole, setUserRole] = useState(null);
@@ -72,7 +85,7 @@ function Login({ onLogin }) {
     setError('');
     setIsLoading(true);
     try {
-      const resp = await fetch(`${MOCK_API}/login`, {
+      const resp = await apiFetch(`${MOCK_API}/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password, role })
@@ -235,9 +248,9 @@ function Dashboard({ userRole, onLogout, playBeep }) {
     const fetchAll = async () => {
       try {
         const [statsRes, analyticsRes, dailyRes] = await Promise.all([
-          fetch(`${MOCK_API}/stats?_t=${Date.now()}`).catch(() => null),
-          fetch(`${MOCK_API}/analytics?_t=${Date.now()}`).catch(() => null),
-          fetch(`${MOCK_API}/daily_scores?_t=${Date.now()}`).catch(() => null)
+          apiFetch(`${MOCK_API}/stats?_t=${Date.now()}`).catch(() => null),
+          apiFetch(`${MOCK_API}/analytics?_t=${Date.now()}`).catch(() => null),
+          apiFetch(`${MOCK_API}/daily_scores?_t=${Date.now()}`).catch(() => null)
         ]);
         
         if (statsRes && statsRes.ok) {
@@ -320,7 +333,7 @@ function Dashboard({ userRole, onLogout, playBeep }) {
   const handleSOS = async () => {
     playBeep(3000, 440, 0.4, true);
     try {
-      await fetch(`${BASE_URL}/api/alerts`, {
+      await apiFetch(`${BASE_URL}/api/alerts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ by: 'Admin' })
@@ -339,7 +352,7 @@ function Dashboard({ userRole, onLogout, playBeep }) {
 
   const toggleAI = async () => {
     try {
-      const res = await fetch(`${BASE_URL}/api/toggle_ai`, { method: 'POST' });
+      const res = await apiFetch(`${BASE_URL}/api/toggle_ai`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setAIPaused(!data.ai_active);
@@ -351,7 +364,7 @@ function Dashboard({ userRole, onLogout, playBeep }) {
 
   const handleCapture = async () => {
     try {
-      const res = await fetch(`${BASE_URL}/api/capture`, { method: 'POST' });
+      const res = await apiFetch(`${BASE_URL}/api/capture`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setManualIncidents(prev => [data.incident, ...prev]);
@@ -908,13 +921,13 @@ function SettingsTab() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch(`${MOCK_API}/settings`)
+    apiFetch(`${MOCK_API}/settings`)
       .then(r => r.json())
       .then(d => { if(d.success) setSettings({conf_helmet: d.conf_helmet, conf_vest: d.conf_vest}); setLoading(false); });
   }, []);
 
   const handleSave = async () => {
-    const res = await fetch(`${MOCK_API}/settings`, {
+    const res = await apiFetch(`${MOCK_API}/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings)
@@ -1156,7 +1169,7 @@ function InventoryTab() {
   );
 
   const fetchItems = () => {
-    fetch(`${MOCK_API}/inventory`)
+    apiFetch(`${MOCK_API}/inventory`)
       .then(r => r.json())
       .then(d => { if (d.success) setItems(d.items); })
       .catch(e => console.error("Filter/fetch error:", e))
@@ -1172,7 +1185,7 @@ function InventoryTab() {
     const method = editingId ? 'PUT' : 'POST';
     const url = `${MOCK_API}/inventory${editingId ? `/${editingId}` : ''}`;
     
-    await fetch(url, {
+    await apiFetch(url, {
       method: method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(formData)
@@ -1189,7 +1202,7 @@ function InventoryTab() {
 
   const handleDelete = async (id) => {
     if (window.confirm("Delete this item?")) {
-      await fetch(`${MOCK_API}/inventory/${id}`, { method: 'DELETE' });
+      await apiFetch(`${MOCK_API}/inventory/${id}`, { method: 'DELETE' });
       fetchItems();
     }
   };
@@ -1392,7 +1405,7 @@ function WorkerDirectoryTab() {
   const fetchWorkers = async () => {
     setIsLoading(true);
     try {
-      const resp = await fetch(`${MOCK_API}/workers`);
+      const resp = await apiFetch(`${MOCK_API}/workers`);
       const data = await resp.json();
       if (data.success) setWorkers(data.items);
     } catch (e) {
@@ -1412,7 +1425,7 @@ function WorkerDirectoryTab() {
     const method = editingId ? 'PUT' : 'POST';
 
     try {
-      const resp = await fetch(url, {
+      const resp = await apiFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData)
@@ -1444,7 +1457,7 @@ function WorkerDirectoryTab() {
   const handleDelete = async (id) => {
     if (!window.confirm("Are you sure you want to remove this employee?")) return;
     try {
-      const resp = await fetch(`${MOCK_API}/workers/${id}`, { method: 'DELETE' });
+      const resp = await apiFetch(`${MOCK_API}/workers/${id}`, { method: 'DELETE' });
       const data = await resp.json();
       if (data.success) fetchWorkers();
     } catch (e) {
@@ -1771,7 +1784,7 @@ function AlertListTab() {
 
   const fetchAlerts = async () => {
     try {
-      const res = await fetch('http://localhost:5000/api/alerts');
+      const res = await apiFetch('http://localhost:5000/api/alerts');
       const data = await res.json();
       if (data.success) setAlerts(data.items);
     } catch (e) { console.error(e); }
@@ -1787,7 +1800,7 @@ function AlertListTab() {
 
   const resolveAlert = async (id) => {
     try {
-      await fetch(`http://localhost:5000/api/alerts/${id}`, {
+      await apiFetch(`http://localhost:5000/api/alerts/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'Resolved' })

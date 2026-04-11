@@ -11,8 +11,13 @@ import {
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import './index.css';
+import { io } from 'socket.io-client';
 
-const MOCK_API = "http://localhost:5000/api";
+// 'Magic Link' support: allows setting backend via URL e.g. ?backend=https://xyz.ngrok-free.app
+const urlParams = new URLSearchParams(window.location.search);
+const BASE_URL = urlParams.get('backend') || "http://localhost:5000";
+const MOCK_API = `${BASE_URL}/api`;
+const socket = io(BASE_URL);
 
 function App() {
   const [userRole, setUserRole] = useState(null);
@@ -215,6 +220,10 @@ function Dashboard({ userRole, onLogout, playBeep }) {
     system_status: "Connecting...", compliance_rate: 100
   });
   
+  const [streamSource, setStreamSource] = useState('remote'); // 'remote' or 'local'
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  
   const [analytics, setAnalytics] = useState({
     hourly_analytics: [], recent_violations: []
   });
@@ -261,14 +270,57 @@ function Dashboard({ userRole, onLogout, playBeep }) {
     };
     
     fetchAll();
-    const inv = setInterval(fetchAll, 2000);
-    return () => clearInterval(inv);
+    const inv = setInterval(fetchAll, 3000); 
+    
+    socket.on('stats_update', (data) => {
+      setLiveStats(prev => ({ ...prev, ...data }));
+    });
+
+    return () => {
+      clearInterval(inv);
+      socket.off('stats_update');
+    };
   }, [lastViolationCount, playBeep]);
+
+  // Handle Local Webcam Capture Loop
+  useEffect(() => {
+    let interval;
+    if (streamSource === 'local') {
+      navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })
+        .then(stream => {
+          if (videoRef.current) videoRef.current.srcObject = stream;
+          interval = setInterval(() => {
+            if (videoRef.current && canvasRef.current && !isAIPaused) {
+              const canvas = canvasRef.current;
+              const video = videoRef.current;
+              canvas.width = 640;
+              canvas.height = 480;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(video, 0, 0, 640, 480);
+              const data = canvas.toDataURL('image/jpeg', 0.5);
+              socket.emit('process_frame', { image: data });
+            }
+          }, 150);
+        })
+        .catch(err => {
+          console.error("Webcam error:", err);
+          setStreamSource('remote');
+        });
+    } else {
+       if (videoRef.current && videoRef.current.srcObject) {
+         videoRef.current.srcObject.getTracks().forEach(track => track.stop());
+         videoRef.current.srcObject = null;
+       }
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [streamSource, isAIPaused]);
 
   const handleSOS = async () => {
     playBeep(3000, 440, 0.4, true);
     try {
-      await fetch('http://localhost:5000/api/alerts', {
+      await fetch(`${BASE_URL}/api/alerts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ by: 'Admin' })
@@ -287,7 +339,7 @@ function Dashboard({ userRole, onLogout, playBeep }) {
 
   const toggleAI = async () => {
     try {
-      const res = await fetch('http://localhost:5000/api/toggle_ai', { method: 'POST' });
+      const res = await fetch(`${BASE_URL}/api/toggle_ai`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setAIPaused(!data.ai_active);
@@ -299,7 +351,7 @@ function Dashboard({ userRole, onLogout, playBeep }) {
 
   const handleCapture = async () => {
     try {
-      const res = await fetch('http://localhost:5000/api/capture', { method: 'POST' });
+      const res = await fetch(`${BASE_URL}/api/capture`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setManualIncidents(prev => [data.incident, ...prev]);
@@ -389,7 +441,19 @@ function Dashboard({ userRole, onLogout, playBeep }) {
         </div>
 
         <div className="dashboard-container" style={{ overflowY: 'auto', height: 'calc(100vh - 80px)'}}>
-          {activeTab === 'Overview' && <OverviewTab liveStats={liveStats} analytics={analytics} isAIPaused={isAIPaused} onToggleAI={toggleAI} onCapture={handleCapture} />}
+          {activeTab === 'Overview' && (
+            <OverviewTab 
+              liveStats={liveStats} 
+              analytics={analytics} 
+              isAIPaused={isAIPaused} 
+              onToggleAI={toggleAI} 
+              onCapture={handleCapture} 
+              streamSource={streamSource}
+              setStreamSource={setStreamSource}
+              videoRef={videoRef}
+              canvasRef={canvasRef}
+            />
+          )}
           {activeTab === 'Incident Feed' && <IncidentFeedTab analytics={analytics} manualIncidents={manualIncidents} />}
           {activeTab === 'Safety Analytics' && <AnalyticsTab analytics={analytics} />}
           {activeTab === 'Safety Score' && <SafetyScoreTab dailyScores={dailyScores} />}
@@ -408,7 +472,7 @@ function Dashboard({ userRole, onLogout, playBeep }) {
 // ------------------------------------
 // OVERVIEW TAB: Live View & Feed
 // ------------------------------------
-function OverviewTab({ liveStats, analytics, isAIPaused, onToggleAI, onCapture }) {
+function OverviewTab({ liveStats, analytics, isAIPaused, onToggleAI, onCapture, streamSource, setStreamSource, videoRef, canvasRef }) {
   // Use DB aggregation for dynamic totals since live totals represent instantaneous frame presence.
   const aggregatedProcessed = Math.max(...(analytics.hourly_analytics.map(h => h.max_detections)), liveStats.total_detections);
   const totalHelmetLoss = analytics.hourly_analytics.reduce((sum, item) => sum + item.total_helmet_violations, liveStats.helmet_violations);
@@ -555,6 +619,36 @@ function OverviewTab({ liveStats, analytics, isAIPaused, onToggleAI, onCapture }
             </div>
           </div>
 
+          {/* New Stream Source Selector */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '16px', gap: '8px' }}>
+            <div style={{ background: '#f1f5f9', padding: '4px', borderRadius: '10px', display: 'flex' }}>
+              <button 
+                onClick={() => setStreamSource('remote')}
+                style={{
+                  padding: '6px 12px', borderRadius: '8px', fontSize: '11px', fontWeight: 700,
+                  background: streamSource === 'remote' ? '#fff' : 'transparent',
+                  color: streamSource === 'remote' ? 'var(--primary)' : '#64748b',
+                  border: 'none', cursor: 'pointer', transition: 'all 0.2s',
+                  boxShadow: streamSource === 'remote' ? '0 2px 4px rgba(0,0,0,0.05)' : 'none'
+                }}
+              >
+                SERVER FEED
+              </button>
+              <button 
+                onClick={() => setStreamSource('local')}
+                style={{
+                  padding: '6px 12px', borderRadius: '8px', fontSize: '11px', fontWeight: 700,
+                  background: streamSource === 'local' ? '#fff' : 'transparent',
+                  color: streamSource === 'local' ? 'var(--primary)' : '#64748b',
+                  border: 'none', cursor: 'pointer', transition: 'all 0.2s',
+                  boxShadow: streamSource === 'local' ? '0 2px 4px rgba(0,0,0,0.05)' : 'none'
+                }}
+              >
+                LOCAL WEBCAM
+              </button>
+            </div>
+          </div>
+
           {liveStats.system_status === 'Online' ? (
             <div style={{ position: 'relative', background: '#000', borderRadius: '12px', overflow: 'hidden', border: '1px solid #f1f5f9' }}>
                {isAIPaused && (
@@ -564,8 +658,13 @@ function OverviewTab({ liveStats, analytics, isAIPaused, onToggleAI, onCapture }
                     <p style={{ color: 'var(--text-muted)', fontSize: '11px' }}>Click Start to begin real-time analysis</p>
                  </div>
                )}
+               
+               {/* Hidden capture elements for Local Webcam mode */}
+               <video ref={videoRef} autoPlay playsInline muted style={{ display: 'none' }} />
+               <canvas ref={canvasRef} style={{ display: 'none' }} />
+
                <img 
-                 src="http://localhost:5000/video_feed" 
+                 src={streamSource === 'local' ? `${BASE_URL}/video_feed?t=${Date.now()}` : `${BASE_URL}/video_feed`} 
                  alt="Live Stream" 
                  style={{ width: '100%', display: 'block', objectFit: 'contain', maxHeight: '600px', opacity: isAIPaused ? 0.3 : 1 }} 
                  onError={(e) => { e.target.style.display = 'none'; }}

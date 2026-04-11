@@ -321,8 +321,61 @@ def video_feed():
 
 @socketio.on('process_frame')
 def handle_frame(data):
-    # Backward compatibility for base64 fallback manually processed
-    pass 
+    global latest_frame_bytes, is_ai_active
+    try:
+        # Decode base64 image from frontend
+        img_data = data.get('image')
+        if not img_data:
+            return
+            
+        # Remove header if present
+        if ',' in img_data:
+            img_data = img_data.split(',')[1]
+            
+        nparr = np.frombuffer(base64.b64decode(img_data), np.uint8)
+        frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        
+        if frame is not None:
+            # Process frame using our AI Monitor
+            if is_ai_active:
+                frame = cv2.resize(frame, (640, 480))
+                out_frame, frame_stats = mon.process_frame(frame)
+                
+                # Update stats
+                stats["total_detections"] = frame_stats.get("people_count", 0)
+                stats["helmet_violations"] = frame_stats.get("helmet_violations", 0)
+                stats["vest_violations"] = frame_stats.get("vest_violations", 0)
+                
+                total_det = max(1, stats["total_detections"])
+                comp_rate = 100.0 - (((stats["helmet_violations"] + stats["vest_violations"]) / float(total_det)) * 100.0)
+                stats["compliance_rate"] = int(max(0, comp_rate))
+                
+                # Handle tracking and scores
+                # (Same logic as in camera_worker but optimized for individual frames)
+                scores = frame_stats.get("person_scores", [])
+                for p in scores:
+                    pid = str(p['id'])
+                    match = id_map.get(pid)
+                    if match:
+                        p['name'] = match.get('name', 'Unknown')
+                        p['photo'] = match.get('photo', '')
+                stats["person_scores"] = scores
+                
+                # Encode for the video feed preview
+                ret, buffer = cv2.imencode('.jpg', out_frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
+                if ret:
+                    latest_frame_bytes = buffer.tobytes()
+                
+                # Proactively emit updated stats back to the sender
+                emit('stats_update', stats)
+            else:
+                # If AI is off, just show original frame
+                ret, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 50])
+                if ret:
+                    latest_frame_bytes = buffer.tobytes()
+                    
+    except Exception as e:
+        print(f"Socket Processing Error: {e}")
 
 @app.route('/api/stats', methods=['GET'])
 def get_stats():
